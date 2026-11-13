@@ -69,6 +69,7 @@ import {
   type LifecycleConfig, type SessionEvent, type SessionState,
 } from './lifecycle-state.js';
 import { findSession, removeSession, upsertSession } from './session-registry.js';
+import { getPreferredLocalPort, rememberLocalPort } from './local-port-store.js';
 import { createTransport, resolveSshHost, type SshPrepareContext } from './transport/factory.js';
 import { prepareTransport } from './open-pipeline/prepare.js';
 import { probeAndReadCredentials, probeOrStartRemote } from './open-pipeline/probe.js';
@@ -274,6 +275,18 @@ export class RemoteSession {
    */
   static async open(options: OpenSessionOptions): Promise<RemoteSession> {
     const sessionId = computeSessionId(options.hostAlias, options.remoteCwd);
+    // 本机端口偏好：未显式指定端口（缺省或 0）时，复用上次为同一会话分配的
+    // 端口。浏览器存储按 origin（含端口）隔离，端口每次随机会把远端页面里的
+    // 插件配置整体换掉；能固定就固定，只在端口被别的进程占用时由
+    // setupTunnels 回退到系统分配并告警。
+    const explicitLocalPort = options.localPort !== undefined && options.localPort !== 0
+      ? options.localPort
+      : undefined;
+    const preferredLocalPort = explicitLocalPort ?? getPreferredLocalPort(sessionId);
+    // exactOptionalPropertyTypes：只有确实拿到端口时才写这个字段
+    const effectiveOptions: OpenSessionOptions = preferredLocalPort === undefined
+      ? options
+      : { ...options, localPort: preferredLocalPort };
     // 安装根不一致警告：同 (主机, 目录) 的会话 id 相同，但 pid/log/凭据材料
     // 都在上次连接的安装根下——换根后探测扑空会起第二套运行时。安装根换了
     // 就先断开旧会话（或用相同 --base-dir 重连）。
@@ -289,35 +302,35 @@ export class RemoteSession {
     const lifecycleConfig = { ...DEFAULT_LIFECYCLE_CONFIG, ...options.lifecycle };
 
     // 1. 准备传输并连接
-    const { transport, passwords } = await prepareTransport(options);
+    const { transport, passwords } = await prepareTransport(effectiveOptions);
 
     let session: RemoteSession | undefined;
     let reverseListener: ReverseListener | undefined;
     try {
       // 2. 探测远端环境、读取/生成凭据材料、探既有进程
       const probeCtx = await probeAndReadCredentials(
-        transport, sessionId, options,
+        transport, sessionId, effectiveOptions,
       );
       reverseListener = probeCtx.reverseListener;
 
       // 3. 引导、配置凭据策略、同步 settings、落盘新材料
       const provisionCtx = await provisionAndConfigure(
-        transport, sessionId, options, probeCtx,
+        transport, sessionId, effectiveOptions, probeCtx,
       );
 
       // 4. 启动或复用远端进程
       const processInfo = await probeOrStartRemote(
-        transport, sessionId, options, probeCtx.processInfo, probeCtx.webPort,
+        transport, sessionId, effectiveOptions, probeCtx.processInfo, probeCtx.webPort,
         provisionCtx.provisioned, provisionCtx.credential,
       );
 
       // 5. 建隧道（反向转发 + 正向隧道）
       const tunnelCtx = await setupTunnels(
-        transport, options, processInfo, provisionCtx.credential, probeCtx.reverseListener,
+        transport, effectiveOptions, processInfo, provisionCtx.credential, probeCtx.reverseListener,
       );
 
       // 6. 构造会话对象并注册
-      session = new RemoteSession(sessionId, options, {
+      session = new RemoteSession(sessionId, effectiveOptions, {
         transport,
         provisioned: provisionCtx.provisioned,
         process: processInfo,
@@ -333,6 +346,9 @@ export class RemoteSession {
       session.apply({ type: 'connect-ready' });
       session.register();
       session.startHeartbeat();
+      // 记住实际监听端口，供下次打开同一会话时复用（浏览器 origin 稳定 ⇒
+      // 远端页面里的 localStorage/IndexedDB 不被换掉）。写失败只告警
+      rememberLocalPort(sessionId, session.localPort);
       log.info(`会话完全就绪: sessionId=${sessionId}, url=${session.url}`);
       return session;
     } catch (error) {

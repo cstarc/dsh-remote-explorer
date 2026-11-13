@@ -96,13 +96,29 @@ export async function setupTunnels(
   }
 
   // 10. 建正向隧道。监听器跨重连存活，端口从此不再变化；
-  //     转发失败告警经钩子上抛（插件形态接日志缓冲；CLI 缺省直写 stderr）
+  //     转发失败告警经钩子上报（插件形态接日志缓冲；CLI 缺省直写 stderr）
   log.info('步骤10: 建立正向隧道');
   options.onStageStart?.('建立正向隧道');
-  const forward = new LocalForward(transport, '127.0.0.1', processInfo.port, {
+  const hooks = {
     ...(options.onForwardError ? { onForwardError: options.onForwardError } : {}),
-  });
-  const localPort = await forward.listen(options.localPort ?? 0);
+  };
+  const requestedLocalPort = options.localPort ?? 0;
+  let forward = new LocalForward(transport, '127.0.0.1', processInfo.port, hooks);
+  let localPort: number;
+  try {
+    localPort = await forward.listen(requestedLocalPort);
+  } catch (error) {
+    // 偏好/显式端口可能已被别的进程占用：退回系统分配让连接继续，但必须
+    // 明确告警——origin 变了，远端页面里按 origin 保存的配置会重新开始
+    if (requestedLocalPort === 0) throw error;
+    const message = `本机端口 ${requestedLocalPort} 监听失败，改用系统分配端口`
+      + `（远端页面按 origin 保存的浏览器配置将不再沿用）：${toErrorMessage(error)}`;
+    log.warn(message, { hostAlias: transport.hostAlias });
+    options.onStageDone?.(message);
+    // 上一次 listen 已失败，LocalForward 内部的 server 句柄不复用，重建实例重试
+    forward = new LocalForward(transport, '127.0.0.1', processInfo.port, hooks);
+    localPort = await forward.listen(0);
+  }
   log.info('步骤10完成: 正向隧道就绪', { localPort, remotePort: processInfo.port });
   options.onStageDone?.(`127.0.0.1:${localPort} → 远端 ${processInfo.port}`);
 

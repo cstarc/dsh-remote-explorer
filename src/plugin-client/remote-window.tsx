@@ -671,9 +671,19 @@ export function RemoteWindowOverlay(props: RemoteWindowOverlayProps): ReactNode 
       log.warn('bridge 不可用，显示错误状态');
       showStatus(`${t('overlayLeaseFailed')}\n${t('overlayReturnHint')}`);
     } else {
-      // 1. 预约 lease（workspace id 按会话隔离 → 远端 cookie 各会话独立）
+      // 1. 预约 lease。分区键优先用会话 id：同一（主机, 远端目录）的远端页面
+      //    在浏览器里共享一份存储（localStorage/IndexedDB/Cache），配合固定的
+      //    本机端口（origin 稳定），跨重连与 app 重启都能读回插件配置。桌面壳若
+      //    拒绝同会话的第二个 lease（多视图多开），回退到按窗口独立的 key，保住
+      //    多开能力——那个窗口的存储边界退回旧行为。
       log.info('开始 acquire lease...');
-      void bridge.acquire(`dsh-remote-explorer:${viewKey}`)
+      const stableWorkspace = `dsh-remote-explorer:${target.sessionId}`;
+      const windowWorkspace = `dsh-remote-explorer:${viewKey}`;
+      void bridge.acquire(stableWorkspace)
+        .catch((error: unknown) => {
+          log.warn('稳定分区 lease 获取失败，回退按窗口分区', messageOf(error));
+          return bridge.acquire(windowWorkspace);
+        })
         .then((result) => {
           log.info('lease 获取成功', { lease: result.lease, partition: result.partition });
           if (disposed) { void bridge.release(result.lease).catch(() => {}); return; }
