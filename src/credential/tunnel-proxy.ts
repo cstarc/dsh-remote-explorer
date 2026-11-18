@@ -141,6 +141,12 @@ export class TunnelProxyCredential implements CredentialStrategy {
   private readonly server: http.Server;
   /** 本机回环监听端口；`start()` 之后可用 */
   private localPort = 0;
+  /**
+   * 反向隧道在远端占用的端口。初值随会话固定，仅在 SSH 挂接发现
+   * 僵尸占用并完成端口迁移时经 {@link updateReversePort} 更新
+   * （本机监听端口不变，变的只是远端监听端口）
+   */
+  private _reversePort: number;
   /** 反向端点主机；WSL 重连网关变化时经 updateReverseHost 更新 */
   private _reverseHost: string;
   /** 完整路由表（构造时传入 + accountToken 存在时自动加 platform 路由） */
@@ -172,7 +178,7 @@ export class TunnelProxyCredential implements CredentialStrategy {
    */
   constructor(
     private readonly proxyToken: string,
-    readonly reversePort: number,
+    reversePort: number,
     reverseHost: string,
     private readonly routes: readonly ProxyRoute[],
     private readonly hostAlias: string,
@@ -181,6 +187,7 @@ export class TunnelProxyCredential implements CredentialStrategy {
     private readonly accountToken?: string,
     private readonly deepseekConfig?: Record<string, unknown>,
   ) {
+    this._reversePort = reversePort;
     this._reverseHost = reverseHost;
     // 本机已登录 DeepSeek 账号时，自动加账号通道路由——平台（资料/余额/登出）
     // 与通知（harnessOrigin）请求都走隧道代理（占位令牌 → 真实 account token）
@@ -197,6 +204,11 @@ export class TunnelProxyCredential implements CredentialStrategy {
     return this._reverseHost;
   }
 
+  /** 反向隧道在远端占用的端口（诊断与端口迁移决策用） */
+  get reversePort(): number {
+    return this._reversePort;
+  }
+
   /**
    * 更新反向端点主机（WSL 重连时 NAT 网关变化）。
    *
@@ -207,6 +219,19 @@ export class TunnelProxyCredential implements CredentialStrategy {
    */
   updateReverseHost(host: string): void {
     this._reverseHost = host;
+  }
+
+  /**
+   * 更新反向端口（SSH 挂接发现远端反向端口被僵尸占用并完成迁移）。
+   *
+   * 只影响后续 `remotePatches()` 渲染的 baseURL 与链路自检的目标——
+   * 运行中的远端进程认的是启动时写入的旧端口，材料重写后需重启远端
+   * 进程才会消费新端口（迁移场景正是僵尸占用、远端必然重启）。
+   *
+   * @param port - 新的反向端口
+   */
+  updateReversePort(port: number): void {
+    this._reversePort = port;
   }
 
   /** 路由总数（诊断展示用） */

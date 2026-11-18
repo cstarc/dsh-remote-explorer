@@ -20,6 +20,7 @@
 import { isOfflineMode } from '../provision/offline-runtime.js';
 import { resolveDeploymentMode, isValidDeploymentMode, type DeploymentMode } from '../provision/intranet-runtime.js';
 import { BASE_DIR_NAME, resolveInstallRoot } from '../provision/remote-paths.js';
+import { getPreferredLocalPort } from '../session/local-port-store.js';
 import { openSession, type RemoteSession, type TransportType } from '../session/session-manager.js';
 import { HANDOFF_PROTOCOL_VERSION, type ManageHandlers } from '../handoff/protocol.js';
 import { listSessions } from '../session/session-registry.js';
@@ -551,8 +552,15 @@ export class SessionSupervisor {
         ? (request.localResourceDownload ?? advanced.localResourceDownload)
         : undefined;
 
-      // 生效值（请求覆盖 > 插件配置默认）：连接日志与 openSession 同源
-      const localPort = request.localPort ?? this.defaults.localPort;
+      // 生效值（请求覆盖 > 插件配置默认）：连接日志与 openSession 同源。
+      // 本机端口偏好：未显式指定时优先复用上次为同一会话分配的端口（浏览器存储
+      // 按 origin 含端口隔离，端口每次随机会把远端页面里的插件配置整体换掉；
+      // 能固定就固定，只在端口被别的进程占用时由 setupTunnels 回退系统分配）。
+      const explicitLocalPort = request.localPort !== undefined && request.localPort !== 0
+        ? request.localPort
+        : undefined;
+      const preferredLocalPort = explicitLocalPort ?? getPreferredLocalPort(record.sessionId);
+      const localPort = preferredLocalPort ?? this.defaults.localPort;
       const forceRestart = request.forceRestart ?? this.defaults.forceRestart;
       const refreshMirrors = request.refreshMirrors ?? this.defaults.refreshMirrors;
       const nodeVersion = request.nodeVersion ?? this.defaults.nodeVersion;

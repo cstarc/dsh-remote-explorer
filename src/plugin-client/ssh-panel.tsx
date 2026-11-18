@@ -27,7 +27,7 @@ import type { RemoteExplorerLocaleKey } from './locales.js';
 import {
   fetchHosts, messageOf, postDisconnect, postRestart, type PanelSession,
 } from './api.js';
-import { openRemoteWindow, refreshRemoteWindow } from './remote-window.js';
+import { closeRemoteWindow, openRemoteWindow, refreshRemoteWindow } from './remote-window.js';
 import { SshConnectForm } from './ssh-connect-form.js';
 import { STATE_COLORS, STATE_LABEL_KEYS } from '../util/session-display.js';
 import { DESKTOP, HANDOFF_COUNTDOWN_SECONDS } from './constants.js';
@@ -129,6 +129,9 @@ export function SshSessionPanel(props: SshSessionPanelProps): ReactNode {
     setLoadError('');
     try {
       await postDisconnect(target, stopRemote);
+      // 断开后收起对应浮层窗口：分屏 webview 的隧道与会话一起没了，
+      // 留着只会白屏或报 401（令牌已失效）。key 就是行里的 viewKey。
+      closeRemoteWindow(target);
     } catch (error) {
       setLoadError(messageOf(error));
     }

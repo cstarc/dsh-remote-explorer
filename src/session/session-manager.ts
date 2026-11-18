@@ -385,7 +385,16 @@ export class RemoteSession {
           { transport: this.transport, paths: this.provisioned.paths },
           { sessionId: this.sessionId, port: this.process.port },
         );
-      } catch { /* 停远端失败不应阻碍本机清理 */ }
+      } catch (error) {
+        // 停远端失败不阻碍本机清理，但必须告警可见：远端 dsh 进程仍在跑
+        //（心跳已停，进程仍监听远端端口并维持反向端口上的 sshd 转发），
+        // 下次连接会撞上它占用的反向端口——探测阶段会按健康度判成僵尸
+        // 转发并自动迁移端口 + 重启远端进程，这里只需把残留事实说清楚
+        const message = `停止远端 dsh 失败（主机 ${this.transport.hostAlias}），`
+          + `远端进程可能仍在运行：${toErrorMessage(error)}`;
+        log.warn(message, { sessionId: this.sessionId, hostAlias: this.transport.hostAlias });
+        this.options.onStageSkip?.(message);
+      }
     }
 
     await this.transport.dispose();

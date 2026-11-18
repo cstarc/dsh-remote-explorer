@@ -23,11 +23,11 @@ import { probeRemote } from '../../provision/probe.js';
 import { createRemotePaths } from '../../provision/remote-paths.js';
 import { generateProxyToken } from '../../credential/token.js';
 import { readProxySecret } from '../../credential/proxy-secret.js';
-import { allocateRemotePorts } from '../../tunnel/port-allocator.js';
+import { allocateRemotePorts, isRemotePortListening } from '../../tunnel/port-allocator.js';
 import { writeRemoteTextFile } from '../../transport/write-text.js';
 import { ownerFingerprint } from '../../util/owner-fingerprint.js';
 import { openWslReverse } from '../wsl-reverse.js';
-import { launch } from './tunnels.js';
+import { launch, probeReverseHolderHealth } from './tunnels.js';
 import {
   probeExistingSession, stopRemoteDsh, type RemoteProcessInfo,
 } from '../remote-process.js';
@@ -152,6 +152,47 @@ export async function probeAndReadCredentials(
     if (!secret) {
       secret = { token: generateProxyToken(), reversePort: ports[1]!, reverseHost: '127.0.0.1' };
       secretIsNew = true;
+    }
+  }
+
+  // 3.5 SSH：反向端口落盘值指向「有监听但不是健康凭据代理」的持有者时，
+  //     判定为僵尸 sshd 转发（本机进程被杀后的遗留）并迁移端口。
+  //     判据收口在 probeReverseHolderHealth（健康持有 → 多视图并发，
+  //     不迁移，挂接阶段自行降级），refused 还要过一次监听位复核：
+  //     端口确实不在监听才是真空闲（单视图重连常态）；仍在监听说明
+  //     僵尸转发以 RST 拒绝探测连接（与 FIN 空响应同义）——迁移。
+  if (!isWsl && secret !== undefined) {
+    const [holder, listening] = await Promise.all([
+      probeReverseHolderHealth(transport, secret.reversePort),
+      isRemotePortListening(transport, secret.reversePort),
+    ]);
+    const zombieHolder = listening && holder !== 'healthy';
+    if (zombieHolder) {
+      // 新反向端口必须同时排除旧端口与已分配的 web 端口：web 端口虽尚未
+      // 绑定，但远端 dsh 启动后会在远端监听它，反向转发撞上同号端口会把
+      // 两条链路一起打断
+      const [fresh] = await allocateRemotePorts(transport, 1, {
+        exclude: [secret.reversePort, ...(webPort !== undefined ? [webPort] : [])],
+      });
+      const oldPort = secret.reversePort;
+      secret = { ...secret, reversePort: fresh! };
+      reversePortChanged = true;
+      const message = `反向端口 ${oldPort} 被遗留的僵尸转发占用（有监听但对探测请求无响应，`
+        + '通常由本机异常退出遗留），已换用新端口并重写远端材料';
+      log.warn(message, { hostAlias: transport.hostAlias, oldPort, freshPort: secret.reversePort });
+      options.onStageSkip?.(message);
+      if (processInfo) {
+        // 复用中的远端进程认的是旧端口：材料必须先重写（provision 阶段
+        // 随 reversePortChanged 落盘）再重启，重启后远端才消费新端口。
+        // 停进程带上其监听端口：pid 文件陈旧时按端口定位兜底
+        const oldPid = processInfo.pid;
+        await stopRemoteDsh(ctx, { sessionId, port: processInfo.port });
+        processInfo = undefined;
+        webPort = undefined;
+        const [web] = await allocateRemotePorts(transport, 1, { exclude: [secret.reversePort] });
+        webPort = web;
+        options.onStageSkip?.(`旧远端进程（pid ${oldPid}）已停止，材料重写后自动重启以消费新端口`);
+      }
     }
   }
 

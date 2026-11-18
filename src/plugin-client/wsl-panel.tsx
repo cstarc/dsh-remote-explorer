@@ -22,7 +22,7 @@ import {
   fetchWslDistros, messageOf, postConnect, postDisconnect, postRestart,
   type WslDistroSummary,
 } from './api.js';
-import { openRemoteWindow, refreshRemoteWindow, OVERLAY_INTENT_ORIGIN } from './remote-window.js';
+import { closeRemoteWindow, openRemoteWindow, refreshRemoteWindow, OVERLAY_INTENT_ORIGIN } from './remote-window.js';
 import { renderSessionRow } from './ssh-panel.js';
 import { EnvDialog } from './dialogs/env-dialog.js';
 import { createLogger } from '../util/logger.js';
@@ -207,6 +207,9 @@ export function WslSessionPanel(props: WslSessionPanelProps): ReactNode {
     setLoadError('');
     try {
       await postDisconnect(target, stopRemote);
+      // 断开后收起对应浮层窗口：分屏 webview 的隧道与会话一起没了，
+      // 留着只会白屏或报 401（令牌已失效）。key 就是行里的 viewKey。
+      closeRemoteWindow(target);
     } catch (error) {
       setLoadError(messageOf(error));
     }

@@ -365,10 +365,13 @@ export async function startRemoteDsh(
 }
 
 /**
- * 探测既有会话是否仍然可用。
+ * 探测既有远端会话。
  *
  * 判据是「pid 存活 + 端口在监听 + 日志里有令牌」三者齐全。缺少免认证 HTTP
  * 探活端点，这是目前能做到的最强判断（见文件头第 4 点）。
+ *
+ * 容错：pid 文件指向的进程已死时，兜底按日志里记录的端口反查进程（防止 pid 文件
+ * 陈旧导致误判"无会话"、重复起 dsh、端口泄漏）。成功时回写正确 pid。
  *
  * @param ctx - 远端执行上下文
  * @param sessionId - 会话 id
@@ -384,10 +387,49 @@ export async function probeExistingSession(
   const pidFile = paths.sessionPidFile(sessionId);
   const logFile = paths.sessionLogFile(sessionId);
 
+  // 1. 先按 pid 文件尝试
   const pid = await readPid(transport, pidFile, signal);
-  if (pid === undefined) return undefined;
-  if (!(await isProcessAlive(transport, pid, signal))) return undefined;
+  if (pid !== undefined && await isProcessAlive(transport, pid, signal)) {
+    // pid 存活，继续读日志验证端口与令牌
+    return await verifyLogAndPort(transport, logFile, pid, signal);
+  }
 
+  // 2. pid 文件失效：兜底按日志端口反查进程
+  const log = await transport.exec(`cat ${quote(logFile)} 2>/dev/null || true`, {
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  const match = /http:\/\/127\.0\.0\.1:(\d+)\/\?token=([A-Za-z0-9_-]{43})\b/.exec(log.stdout);
+  if (match) {
+    const port = Number.parseInt(match[1]!, 10);
+    const foundPid = await findPidByPort(transport, port, signal);
+    if (foundPid !== undefined && await isProcessAlive(transport, foundPid, signal)) {
+      // 找到存活进程，回写 pid 文件修正陈旧记录
+      await transport.exec(`echo ${foundPid} > ${quote(pidFile)}`, {
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      });
+      return { pid: foundPid, port, token: match[2]! };
+    }
+  }
+
+  // 3. 彻底没找到：清理陈旧 pid 文件，返回 undefined
+  await transport.exec(`rm -f ${quote(pidFile)}`, {
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  return undefined;
+}
+
+/**
+ * 验证日志里的端口与令牌，并确认端口在监听。
+ */
+async function verifyLogAndPort(
+  transport: RemoteTransport,
+  logFile: string,
+  pid: number,
+  signal?: AbortSignal,
+): Promise<RemoteProcessInfo | undefined> {
   const read = await transport.exec(`cat ${quote(logFile)} 2>/dev/null || true`, {
     allowNonZeroExit: true,
     ...(signal ? { signal } : {}),
