@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-explorer",
-  "version": "0.8.11-fork.2",
+  "version": "0.8.12-fork.1",
   "description": "远程开发启动器：把 dsh 装到远程主机并在本机浏览器中使用，凭据不离开本机",
   "icon": "./icon.jpg",
   "type": "module",
@@ -64,6 +64,7 @@
     "setup:hooks": "node scripts/setup-hooks.mjs"
   },
   "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1",
     "ssh-config": "5.3.0",
     "ssh2": "1.17.0",
     "tar": "7.5.22",
@@ -78,8 +79,7 @@
     "@deepseek-ai/dsh-commands": ">=0.2.0-rc.2 <0.3.0",
     "@deepseek-ai/dsh-host-webserver": ">=0.2.0-rc.2 <0.3.0",
     "@deepseek-ai/dsh-system-prompt": ">=0.2.0-rc.2 <0.3.0",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0",
-    "@deepseek-ai/schemastery": "^3.18.1"
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-client-connection": {

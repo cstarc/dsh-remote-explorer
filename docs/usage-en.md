@@ -120,6 +120,9 @@ pnpm exec tsx src/cli/bin.ts doctor <alias>
 | Option | Description |
 |---|---|
 | `--refresh-mirrors` | Force re-benchmark mirror latency, ignore cached results |
+| `--deployment-mode <mode>` | Deployment mode: `auto` (default) / `existing` (existing Node + intranet npm registry) / `offline` (strict offline) |
+| `--node-path <absolute-path>` | Remote Node path for `existing`; empty = probe the remote non-interactive PATH |
+| `--npm-registry <URL>` | Intranet npm registry (required for `existing`; optional custom registry for `auto`) |
 | `--ssh-config <path>` | Use a custom ssh config file |
 | `--private-key <path>` | Private key path, wins over the config's IdentityFile (see [Authentication](#authentication-and-host-targeting)) |
 | `--password <password>` | Plaintext password auth (leaks; see [Authentication](#authentication-and-host-targeting)) |
@@ -158,6 +161,9 @@ pnpm exec tsx src/cli/bin.ts provision <alias> --cwd //home/user
 | `--node-version <ver>` | Target Node version (default: resolve the latest Node 24 stable release) |
 | `--dsh-version <ver>` | Target dsh version or dist-tag (default: highest stable release, falling back to the latest rc when no stable exists; alpha excluded; if the top pick cannot be installed, walks down the candidate chain to the next newest, up to 3 attempts; fallback on failure) |
 | `--refresh-mirrors` | Force re-benchmark mirror latency |
+| `--deployment-mode <mode>` | Deployment mode: `auto` (default) / `existing` (existing Node + intranet npm registry) / `offline` (strict offline) |
+| `--node-path <absolute-path>` | Remote Node path for `existing`; empty = probe the remote non-interactive PATH |
+| `--npm-registry <URL>` | Intranet npm registry (required for `existing`; optional custom registry for `auto`) |
 | `--ssh-config <path>` | Use a custom ssh config file |
 | `--private-key <path>` | Private key path, wins over the config's IdentityFile (see [Authentication](#authentication-and-host-targeting)) |
 | `--password <password>` | Plaintext password auth (leaks; see [Authentication](#authentication-and-host-targeting)) |
@@ -212,6 +218,9 @@ DEEPSEEK_API_KEY=sk-xxx pnpm exec tsx src/cli/bin.ts connect <alias> --cwd //hom
 | `--node-version <ver>` | Target Node version (default: resolve the latest Node 24 stable release) |
 | `--dsh-version <ver>` | Target dsh version or dist-tag (default: highest stable release, falling back to the latest rc when no stable exists; alpha excluded; if the top pick cannot be installed, walks down the candidate chain to the next newest, up to 3 attempts; fallback on failure) |
 | `--refresh-mirrors` | Force re-benchmark mirror latency |
+| `--deployment-mode <mode>` | Deployment mode: `auto` (default) / `existing` (existing Node + intranet npm registry) / `offline` (strict offline) |
+| `--node-path <absolute-path>` | Remote Node path for `existing`; empty = probe the remote non-interactive PATH |
+| `--npm-registry <URL>` | Intranet npm registry (required for `existing`; optional custom registry for `auto`) |
 | `--ssh-config <path>` | Use a custom ssh config file |
 | `--private-key <path>` | Private key path, wins over the config's IdentityFile (see [Authentication](#authentication-and-host-targeting)) |
 | `--password <password>` | Plaintext password auth (leaks; see [Authentication](#authentication-and-host-targeting)) |
@@ -237,7 +246,7 @@ DEEPSEEK_API_KEY=sk-xxx pnpm exec tsx src/cli/bin.ts connect <alias> --cwd //hom
 When your local dsh (Desktop or CLI) is signed in to a DeepSeek account, the remote session can use the account models (the "DeepSeek Account" provider in the model picker) **with no extra configuration**:
 
 - **Credential chain**: at connect time the local grant token is read from `$DSH_HOME/.credentials.yaml` (memory only) and a **placeholder** grant record (token = proxy token, issuer = tunnel proxy address) is written to the remote, making the remote dsh consider itself signed in. Model requests travel the reverse tunnel back to the local proxy, which swaps in the real token before forwarding to `api.deepseek.com`. The real token never leaves this machine; the remote disk only ever holds the placeholder.
-- **Account patches**: the session patch redirects both the `llm-deepseek-account` `baseURL` and the `deepseek-account` platform plugin's `platformOrigin`/`inferenceOrigin` into the tunnel — the latter is what makes account models appear in the remote model picker at all.
+- **Account patches**: the session patch redirects both the `llm-deepseek-account` `baseURL` and the `deepseek-account` account plugin's `platformOrigin`/`inferenceOrigin`/`harnessOrigin` into the tunnel — the latter two are what make account models appear in the remote model picker and keep account notifications from treating the placeholder sign-in as invalid (since dsh 0.2.2-rc.2 notifications use a separate `harnessOrigin`; calling the production origin with the placeholder token yields business code 40003 and deletes the mirrored sign-in).
 - **No avatar or sign-in button in the remote web UI is expected**: dsh's account UI (bottom-left avatar pill, sign-in dialog) only registers in the official Desktop renderer (it detects the `dshDesktop` bridge); web frontends never render it. Judge the account by the model picker and actual conversations — do not look for a login entry in the remote UI. Signing in remotely would store the real token on the remote disk, violating this tool's credentials-never-leave-the-host design, and the tunnel proxy rejects the login flow's unauthenticated requests anyway.
 - **Account expiry**: when the upstream answers 401, the remote signs out (tasks stop with "stopped because DeepSeek sign-in was exited"). Fix: **sign in again in the local dsh, then reconnect** — reconnecting rewrites the placeholder record and restores the signed-in state.
 - Without a local sign-in this channel closes silently: no placeholder record, no account patches, the API-key channel is unaffected.
@@ -604,6 +613,9 @@ Override by entry id in the profile's `cordis.patch.yml`:
     forceRestart: false
     refreshMirrors: false
     panel: true               # false = skip panel routes, keep command and tools
+    deploymentMode: ""        # empty = follow offline; auto / existing / offline
+    nodePath: ""              # existing: absolute remote Node path (empty = probe remote PATH)
+    npmRegistry: ""           # custom npm registry; required for existing, skips public mirror probing in auto
 ```
 
 **There is no password field** — Config lands on disk with the patch layer; a password there would be plaintext on disk.
