@@ -187,16 +187,12 @@ export async function setupTunnels(
     try {
       localPort = await forward.listen(requestedLocalPort);
     } catch (error) {
-      // 偏好/显式端口可能已被别的进程占用：退回系统分配让连接继续，但必须
-      // 明确告警——origin 变了，远端页面里按 origin 保存的配置会重新开始
-      if (requestedLocalPort === 0) throw error;
-      const message = `本机端口 ${requestedLocalPort} 监听失败，改用系统分配端口`
-        + `（远端页面按 origin 保存的浏览器配置将不再沿用）：${toErrorMessage(error)}`;
-      log.warn(message, { hostAlias: transport.hostAlias });
-      options.onStageDone?.(message);
-      // 上一次 listen 已失败，LocalForward 内部的 server 句柄不复用，重建实例重试
-      forward = new LocalForward(transport, '127.0.0.1', processInfo.port, hooks);
-      localPort = await forward.listen(0);
+      // 显式/偏好端口监听失败一律报错终止（用户明确要求，不再静默回退）：
+      // 静默换端口会让远端页面按 origin 保存的浏览器配置悄悄失效，用户还以为
+      // 端口在生效；端口冲突应当面暴露，让用户决定换端口还是先清占用
+      throw new Error(requestedLocalPort === 0
+        ? `本机端口自动分配失败（无可用端口）：${toErrorMessage(error)}`
+        : `本机端口 ${requestedLocalPort} 监听失败：${toErrorMessage(error)}`);
     }
     log.info('步骤10完成: 正向隧道就绪', { localPort, remotePort: processInfo.port });
     options.onStageDone?.(`127.0.0.1:${localPort} → 远端 ${processInfo.port}`);

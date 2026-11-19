@@ -555,7 +555,7 @@ export class SessionSupervisor {
       // 生效值（请求覆盖 > 插件配置默认）：连接日志与 openSession 同源。
       // 本机端口偏好：未显式指定时优先复用上次为同一会话分配的端口（浏览器存储
       // 按 origin 含端口隔离，端口每次随机会把远端页面里的插件配置整体换掉；
-      // 能固定就固定，只在端口被别的进程占用时由 setupTunnels 回退系统分配）。
+      // 端口被占用时 open-pipeline 直接报错终止，不静默换端口）。
       const explicitLocalPort = request.localPort !== undefined && request.localPort !== 0
         ? request.localPort
         : undefined;

@@ -201,7 +201,7 @@ describe('setupTunnels 失败兜底回收', () => {
     assert.equal(stopCalled, true, '失败路径必须停掉凭据代理');
   });
 
-  it('本机偏好端口被占 → 回退系统分配端口并继续（正向隧道不阻断）', async () => {
+  it('本机偏好端口被占 → 报错终止，不再静默回退系统分配端口', async () => {
     // 真实占住一个回环端口，模拟「偏好端口被别的进程占用」
     const occupier: Server = createServer();
     await new Promise<void>((resolve) => { occupier.listen(0, '127.0.0.1', resolve); });
@@ -211,20 +211,14 @@ describe('setupTunnels 失败兜底回收', () => {
       (transport as { forwardIn?: unknown }).forwardIn = async () => ({
         remotePort: 47184, close: async () => { /* 替身 */ },
       });
-      const stageDone: string[] = [];
       const options = {
         localPort: occupiedPort,
-        onStageDone: (message: string) => { stageDone.push(message); },
       } as unknown as OpenSessionOptions;
-      const { forward } = await setupTunnels(
-        transport, options, { port: 47184 } as never, undefined, undefined,
+      // 用户明确要求：监听失败必须报错（错误消息含端口与原因），不静默换端口
+      await assert.rejects(
+        setupTunnels(transport, options, { port: 47184 } as never, undefined, undefined),
+        new RegExp(`本机端口 ${occupiedPort} 监听失败`),
       );
-      assert.notEqual(forward.port, occupiedPort, '应回退到系统分配端口');
-      assert.ok(
-        stageDone.some(m => m.includes('监听失败，改用系统分配端口')),
-        '应有端口回退告警',
-      );
-      await forward.close();
     } finally {
       await new Promise<void>((resolve) => { occupier.close(() => { resolve(); }); });
     }

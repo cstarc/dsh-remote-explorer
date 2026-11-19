@@ -277,8 +277,8 @@ export class RemoteSession {
     const sessionId = computeSessionId(options.hostAlias, options.remoteCwd);
     // 本机端口偏好：未显式指定端口（缺省或 0）时，复用上次为同一会话分配的
     // 端口。浏览器存储按 origin（含端口）隔离，端口每次随机会把远端页面里的
-    // 插件配置整体换掉；能固定就固定，只在端口被别的进程占用时由
-    // setupTunnels 回退到系统分配并告警。
+    // 插件配置整体换掉；能固定就固定，端口被占用时 setupTunnels 直接报错
+    // 终止（不静默回退——origin 变化会悄悄换掉远端页面配置）。
     const explicitLocalPort = options.localPort !== undefined && options.localPort !== 0
       ? options.localPort
       : undefined;
