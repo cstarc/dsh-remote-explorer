@@ -250,14 +250,17 @@ function copyIfNotSameFile(from: string, to: string): void {
 /**
  * 批准 profile 里 pnpm 留下的待决策构建脚本（占位值 → false）。
  *
- * pnpm 11 对「带安装脚本的依赖未决策」报 ERR_PNPM_IGNORED_BUILDS（退出码 1），
- * 失败后 dsh 把待决策包写进 pnpm-workspace.yaml 的 allowBuilds，值是提示文字
- * 「set this to true or false」。逐行把占位值改成 false——不引入 YAML 依赖，
- * 只认这一种精确形态；改不到就返回空列表（外层不再重试）。
- *
+ * pnpm 11 对「带安装脚本的依赖未决策」报 ERR_PNPM_IGNORED_BUILDS（退出码 1）。
  * 决策依据：本插件**产物**不依赖任何原生构建——宿主半 bundle 了 ssh2 且以
  * `.node: empty` loader 放弃原生件（纯 JS 回落是既定设计），esbuild 与
  * cpu-features 只在 CLI 形态的 tsx 直跑路径上有意义，profile 安装用不到。
+ *
+ * 两种失败形态都要接住：
+ * - 旧组合：dsh 把待决策包写进 pnpm-workspace.yaml 的 allowBuilds，值是提示
+ *   文字「set this to true or false」——逐行把占位值改成 false；
+ * - 新组合（实测 0.2.2-rc.5 + pnpm 11.7）：失败后 yaml 里没有占位行，此时
+ *   yaml 若尚未声明 allowBuilds 就直接预置显式 false 块，同一条决策让重试
+ *   一次通过。
  *
  * @param options - 沙箱选项
  * @returns 被批准（false）的包名列表
@@ -277,6 +280,11 @@ function approvePendingBuilds(options: DevOptions): string[] {
     approved.push(match[2]?.replaceAll('\'', '').replaceAll('"', '') ?? '');
     return `${match[1]}${match[2]}: false`;
   });
+  if (approved.length === 0 && !/^allowBuilds:/m.test(text)) {
+    // 新组合失败路径：yaml 无占位行也无 allowBuilds 声明——预置显式 false 块
+    lines.push('allowBuilds:', '  cpu-features: false', '  esbuild: false', '  ssh2: false');
+    approved.push('cpu-features', 'esbuild', 'ssh2');
+  }
   if (approved.length === 0) return [];
   writeFileSync(policyPath, lines.join('\n'));
   return approved;
