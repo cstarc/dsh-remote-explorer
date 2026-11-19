@@ -241,12 +241,21 @@ export function refreshRemoteWindow(next: RemoteWindowTarget): void {
   if (changed) publish();
 }
 
-/** 收起一个窗口（lease 由组件 effect 清理时 release；远端会话保留） */
-export function closeRemoteWindow(viewKey: string): void {
-  if (windows.has(viewKey)) {
-    windows.delete(viewKey);
-    publish();
+/**
+ * 收起窗口：target 精确命中窗口 key（视图 id）时收起该窗口；命中某窗口的
+ * 会话 id 时收起该会话的全部视图窗口。双命中是因为开窗路径有两个入口——
+ * 行按钮开窗以视图 id 为 key，连接就绪后的自动开窗历史上以会话 id 为 key——
+ * 断开按钮（行 id = 视图 id）与主机级断开（只有会话 id）都要能收干净。
+ */
+export function closeRemoteWindow(target: string): void {
+  let changed = false;
+  for (const [key, win] of windows) {
+    if (key === target || win.sessionId === target) {
+      windows.delete(key);
+      changed = true;
+    }
   }
+  if (changed) publish();
 }
 
 /** Esc 兜底：关闭最近打开的一个窗口 */

@@ -66,6 +66,9 @@ export function SshSessionPanel(props: SshSessionPanelProps): ReactNode {
       if (pendingNav.current?.mode === 'window') {
         openRemoteWindow({
           sessionId: ready.sessionId,
+          // key 与会话行一致（视图 id）：行按钮开的窗与自动开的窗同 key 幂等，
+          // 断开按钮收窗时才能命中（旧代码缺省用会话 id，行断开永远收不掉）
+          viewKey: ready.viewId ?? ready.sessionId,
           url: ready.url,
           hostAlias: ready.hostAlias,
         });
@@ -130,7 +133,8 @@ export function SshSessionPanel(props: SshSessionPanelProps): ReactNode {
     try {
       await postDisconnect(target, stopRemote);
       // 断开后收起对应浮层窗口：分屏 webview 的隧道与会话一起没了，
-      // 留着只会白屏或报 401（令牌已失效）。key 就是行里的 viewKey。
+      // 留着只会白屏或报 401（令牌已失效）。target 是行 id（视图 id），
+      // closeRemoteWindow 双命中：精确 key 或同会话 id 都能收干净。
       closeRemoteWindow(target);
     } catch (error) {
       setLoadError(messageOf(error));
@@ -180,6 +184,9 @@ export function SshSessionPanel(props: SshSessionPanelProps): ReactNode {
       for (const item of targets) {
         try {
           await postDisconnect(item.sessionId, stopRemote);
+          // 主机级断开同样要收起浮层窗口：按会话 id 双命中，
+          // 一次收掉该会话的全部视图窗口（行断开只收对应一行）
+          closeRemoteWindow(item.sessionId);
         } catch (error) {
           errors.push(messageOf(error));
         }

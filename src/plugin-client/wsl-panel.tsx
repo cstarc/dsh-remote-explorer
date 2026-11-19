@@ -100,6 +100,9 @@ export function WslSessionPanel(props: WslSessionPanelProps): ReactNode {
       if (pendingNav.current?.mode === 'window') {
         openRemoteWindow({
           sessionId: ready.sessionId,
+          // key 与会话行一致（视图 id）：行按钮开的窗与自动开的窗同 key 幂等，
+          // 断开按钮收窗时才能命中（旧代码缺省用会话 id，行断开永远收不掉）
+          viewKey: ready.viewId ?? ready.sessionId,
           url: ready.url,
           hostAlias: ready.hostAlias,
         });
