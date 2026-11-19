@@ -422,6 +422,9 @@ async function bootWeb(options: DevOptions): Promise<BootResult> {
     cwd: REPO_ROOT,
     env: { ...process.env, DSH_HOME: SANDBOX_HOME },
     stdio: ['ignore', 'pipe', 'pipe'],
+    // Windows 下回落到裸 npx 时必须经 shell 解析（CreateProcess 不认
+    // .cmd，spawn 'npx' 直接 ENOENT）——与 installPlugin 同一条规则
+    shell: spec.useShell,
     // POSIX 下自成进程组，便于 killTree 整组回收
     detached: process.platform !== 'win32',
   });
