@@ -28,6 +28,7 @@
 import * as React from 'react';
 import type { ReactNode } from 'react';
 import { desktopBrowser } from './desktop-bridge.js';
+import { installClipboardFallback } from './clipboard-fallback.js';
 import { overlayTopInset, adaptOverlayRoot } from './overlay-inset.js';
 import { createLogger } from '../util/logger.js';
 
@@ -156,6 +157,13 @@ interface WebViewElement extends HTMLWebViewElement {
    * 右侧裁掉，缩放能让整页仍然完整可见。
    */
   setZoomFactor?(factor: number): void;
+  /**
+   * 在 guest 主世界执行脚本（Electron webview 注入；旧版可能没有）。
+   *
+   * 用于剪贴板兜底注入：壳拒绝租用 webview 的全部权限，页面复制按钮只能靠
+   * guest 内的 writeText 包装恢复。
+   */
+  executeJavaScript?(code: string, userGesture?: boolean): Promise<unknown>;
 }
 
 /** Electron webview 的 will-navigate 事件（Electron 注入，DOM 标准类型没有） */
@@ -638,7 +646,12 @@ export function RemoteWindowOverlay(props: RemoteWindowOverlayProps): ReactNode 
           const view = webview;
           if (view === undefined) { showWebview(); return; }
           view.loadURL(nextUrl)
-            .then(() => { if (!disposed) showWebview(); })
+            .then(() => {
+              if (disposed) return;
+              // 新文档同样要重新注入剪贴板兜底
+              installClipboardFallback(view);
+              showWebview();
+            })
             .catch((error: unknown) => {
               if (!disposed) {
                 showStatus(`${t('overlayRestartFailed')}：${messageOf(error)}\n${t('overlayReturnHint')}`);
@@ -715,6 +728,8 @@ export function RemoteWindowOverlay(props: RemoteWindowOverlayProps): ReactNode 
             element.loadURL(target.url)
               .then(() => {
                 log.info('loadURL 成功，显示 webview');
+                // 页面就绪后注入剪贴板兜底（壳拒绝 guest 的 clipboard 权限）
+                installClipboardFallback(element);
                 if (!disposed) showWebview();
               })
               .catch((error: unknown) => {
@@ -722,8 +737,12 @@ export function RemoteWindowOverlay(props: RemoteWindowOverlayProps): ReactNode 
                 if (!disposed) showStatus(`${t('overlayLeaseFailed')}：${messageOf(error)}\n${t('overlayReturnHint')}`);
               });
           });
-          // 每次加载完成都重放一次尺寸与缩放（导航可能重置 guest 的 zoom）
-          element.addEventListener('did-finish-load', () => { syncWebviewBox(); });
+          // 每次加载完成都重放一次尺寸与缩放（导航可能重置 guest 的 zoom），
+          // 并重放剪贴板兜底：重载/导航会换文档，旧注入随文档消失
+          element.addEventListener('did-finish-load', () => {
+            syncWebviewBox();
+            installClipboardFallback(element);
+          });
           // 5. handoff「关闭/停止并返回」经 location.href 触发主框架导航，这里截获
           element.addEventListener('will-navigate', (event) => {
             const url = (event as WillNavigateEvent).url ?? element.getURL();
