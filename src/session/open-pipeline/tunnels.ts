@@ -111,6 +111,92 @@ function isSshBindConflict(error: unknown): boolean {
 }
 
 /**
+ * 从 `ss -tlnp` 输出解析占用指定端口的 sshd 监听 pid。
+ *
+ * 目标形态（OpenSSH `-R` 转发的监听行，绑定地址随配置可能是
+ * `127.0.0.1:48933` / `*:48933` / `[::]:48933`）：
+ *
+ * ```
+ * LISTEN 0 128 127.0.0.1:48933 0.0.0.0:* users:(("sshd",pid=12345,fd=3))
+ * ```
+ *
+ * OpenSSH 9.8+ 把每连接子进程拆分为 `sshd-session`，进程名按 `sshd` 前缀
+ * 兼容匹配。持有者不是 sshd（远端用户自己的服务误占同端口）或解析不出
+ * pid（非 root 下看不见其他用户进程、无 pnpm 之外的工具差异）时返回
+ * null——调用方据此不动手。
+ *
+ * @param output - `ss -tlnp sport = :<port>` 的 stdout
+ * @param port - 反向端口
+ * @returns sshd 监听进程 pid；持有者非 sshd 或无监听时 null
+ */
+export function parseSshdListenPid(output: string, port: number): number | null {
+  for (const line of output.split('\n')) {
+    const columns = line.trim().split(/\s+/);
+    // 列形态：LISTEN <recv-q> <send-q> <local> <peer> users:(...)
+    const local = columns[3];
+    if (local === undefined || !local.endsWith(`:${port}`)) continue;
+    const holder = line.match(/users:\(\("([^"]+)",pid=(\d+)/);
+    if (holder === null) continue;
+    const [, name, pidText] = holder;
+    if (!name.startsWith('sshd')) continue;
+    const pid = Number.parseInt(pidText, 10);
+    if (Number.isInteger(pid) && pid > 0) return pid;
+  }
+  return null;
+}
+
+/**
+ * 清理反向端口上的僵死 sshd 持有者（断网类中断的残留绑定）。
+ *
+ * 飞行模式/拔网线这类瞬断会把本机 SSH 客户端瞬间掐死，远端 sshd 为该连接
+ * 开的会话子进程还占着反向端口监听，要等 TCP keepalive 超时（可达数十秒）
+ * 才释放，期间挂接重试全部被拒。持有者只服务一个已死的客户端，定点清理
+ * 安全且立竿见影：`ss` 找到监听持有者 → 校验进程名是 sshd（防误杀用户
+ * 自己的服务）→ kill → 复核端口已释放。清理成功后同一端口可直接重挂，
+ * 远端 dsh 的 patch 指向不变，无需重启远端进程。
+ *
+ * 安全边界：健康持有（另一活视图的凭据代理）在调用方已按 'healthy' 分流，
+ * 走不到这里；本函数只对「TCP 可连但无响应 + 持有者是 sshd」的组合动手，
+ * 其他一律不动（返回 false 走既有退避重试）。
+ *
+ * @param transport - 传输实例
+ * @param port - 反向端口
+ * @returns 是否清理成功（端口已释放）
+ */
+async function clearStaleSshdBinding(
+  transport: RemoteTransport,
+  port: number,
+): Promise<boolean> {
+  try {
+    const listed = await transport.exec(`ss -tlnp sport = :${port}`, { allowNonZeroExit: true });
+    const pid = parseSshdListenPid(listed.stdout, port);
+    if (pid === null) {
+      log.info(
+        `反向端口 ${port} 的持有者不是 sshd 会话（或进程信息不可见），不清理`,
+        { port, hostAlias: transport.hostAlias },
+      );
+      return false;
+    }
+    await transport.exec(`kill ${pid}`, { allowNonZeroExit: true });
+    const after = await transport.exec(`ss -tln sport = :${port}`, { allowNonZeroExit: true });
+    if (after.stdout.includes(`:${port}`)) {
+      log.warn(
+        `反向端口 ${port} 清理后仍被监听（kill 未生效或另有持有者），按未清理处理`,
+        { port, hostAlias: transport.hostAlias },
+      );
+      return false;
+    }
+    return true;
+  } catch (error) {
+    log.warn(
+      `反向端口 ${port} 僵死持有者清理失败: ${toErrorMessage(error)}`,
+      { port, hostAlias: transport.hostAlias },
+    );
+    return false;
+  }
+}
+
+/**
  * 建立隧道：启动凭据代理、挂反向转发、建正向隧道。
  *
  * 反向转发按传输类型分流：WSL 向会话持有的 ReverseListener 挂凭据
@@ -328,11 +414,15 @@ const REVERSE_ATTACH_RETRY_MS = [2_000, 4_000, 6_000, 8_000];
  *   sshd 拒绝重复绑定）→ 立即降级返回 undefined 不阻断会话。健康持有
  *   不会因等待而释放，无意义重试只会白等 20 秒；占用类错误的识别必须
  *   覆盖 ssh2 的 `Unable to bind` 文案（{@link isSshBindConflict}）。
- * - **其余错误**（含僵死占用、探测不明、sshd 禁 TcpForwarding）→ 维持
+ * - **端口占用 + 僵死持有**（断网类中断留下的 sshd 残留绑定：TCP 可连
+ *   但无响应）→ 定点清理持有者（{@link clearStaleSshdBinding}，仅限
+ *   sshd 会话进程）后同端口立即重挂——远端 dsh 的 patch 指向不变，
+ *   无需重启远端进程。
+ * - **其余错误**（探测不明、sshd 禁 TcpForwarding、清理不成等）→ 维持
  *   既有重试语义（逐级退避共 5 次），耗尽后抛 CONNECT_FAILED 让上层
- *   重连逻辑接管。僵死占用的端口迁移不在挂接阶段做——材料重写与远端
- *   进程重启都在 open 流水线的探测阶段完成（probeReverseHolderHealth
- *   供其复用），挂接阶段只见已迁移后的干净端口。
+ *   重连逻辑接管。端口迁移（换端口重写材料）仍在 open 流水线的探测
+ *   阶段完成（probeReverseHolderHealth 供其复用），挂接阶段只见已迁移
+ *   后的干净端口。
  *
  * @param transport - 传输实例
  * @param credential - 凭据代理
@@ -374,7 +464,7 @@ export async function attachReverseForward(
         { port, hostAlias: transport.hostAlias },
       );
       if (isSshBindConflict(error)) {
-        // 端口占用：区分健康持有（多视图并发，预期情形）与其他占用
+        // 端口占用：区分健康持有（多视图并发，预期情形）与僵死占用
         const holder = await probeReverseHolderHealth(transport, port);
         if (holder === 'healthy') {
           log.warn(
@@ -386,8 +476,23 @@ export async function attachReverseForward(
           );
           return undefined;
         }
-        // 僵死占用/探测不明：占用不因等待消失，但仍维持既有重试语义——
-        // 迁移在探测阶段完成后会走到干净的重连，这里不重复处置
+        if (holder === 'zombie') {
+          // 僵死占用：TCP 可连但无响应——健康凭据代理对无令牌请求必回状态行，
+          // 且兄弟视图先起代理后挂接（绑定出现时代理已就绪），所以「绑定在而
+          // 不应答」就是死客户端的残留绑定。定点清理（仅限 sshd 会话进程）
+          // 成功则同端口立即重挂：patch 指向不变，远端 dsh 无需重启，也不必
+          // 等 keepalive。清理不了（非 sshd 持有/命令失败）走既有退避重试
+          const cleared = await clearStaleSshdBinding(transport, port);
+          if (cleared) {
+            log.info(
+              `反向端口 ${port} 僵死持有者已清理，立即重挂`,
+              { port, hostAlias: transport.hostAlias },
+            );
+            continue;
+          }
+        }
+        // 其他情形（free/unknown/清理不成）：占用可能随等待消失，维持既有
+        // 退避重试；端口迁移仍由 open 流水线的探测阶段兜底
         if (attempt < REVERSE_ATTACH_ATTEMPTS) {
           await cancellableWait(REVERSE_ATTACH_RETRY_MS[attempt - 1]!);
         }

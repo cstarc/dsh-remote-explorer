@@ -3,9 +3,10 @@
  * @description 覆盖反向端口挂接的失败处置矩阵：ssh2「Unable to bind」占用
  *              文案的识别（主 bug 判定点——旧正则漏匹配导致僵尸占用整次
  *              打开失败）、持有者健康度四态映射、健康持有（多视图并发）
- *              立即降级、僵尸占用继续重试、以及 setupTunnels 失败路径的
- *              资源兜底回收（凭据代理 stop 必须被调用，否则其本机 HTTP
- *              监听持有事件循环，进程挂起不退）。
+ *              立即降级、僵死 sshd 持有的定点清理（断网类中断残留绑定，
+ *              清理后同端口立即重挂）、非 sshd 持有不清理只退避、以及
+ *              setupTunnels 失败路径的资源兜底回收（凭据代理 stop 必须被
+ *              调用，否则其本机 HTTP 监听持有事件循环，进程挂起不退）。
  *
  * 全部用传输/凭据替身，无真实 SSH 连接；仅 forward 回退用例绑定真实
  * 本机回环端口（验证系统分配回退逻辑本身）。
@@ -16,6 +17,7 @@ import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:net';
 import {
   attachReverseForward,
+  parseSshdListenPid,
   probeReverseHolderHealth,
   setupTunnels,
 } from '../../src/session/open-pipeline/tunnels.js';
@@ -31,15 +33,15 @@ interface ExecResult {
 /**
  * 构造只有 exec 的传输替身。
  *
- * @param execImpl - exec 的实现（返回 stdout 或抛错）
+ * @param execImpl - exec 的实现（入参为远端命令全文；返回 stdout 或抛错）
  * @returns 传输替身
  */
 function makeTransport(
-  execImpl: () => Promise<ExecResult>,
+  execImpl: (cmd: string) => Promise<ExecResult>,
 ): RemoteTransport {
   return {
     hostAlias: 'myhost',
-    exec: execImpl,
+    exec: (cmd: string) => execImpl(cmd),
   } as unknown as RemoteTransport;
 }
 
@@ -141,10 +143,19 @@ describe('attachReverseForward 的占用识别与健康度分流', () => {
     assert.equal(handle, undefined);
   });
 
-  it('占用 + 僵尸持有 → 不降级，继续重试（迁移在探测阶段完成后走到干净重连）', async () => {
+  it('占用 + 僵死持有但持有者非 sshd → 不清理，退避重试', async () => {
     let forwardInCalls = 0;
     let probeCalls = 0;
-    const transport = makeTransport(async () => {
+    let killSeen = false;
+    const transport = makeTransport(async (cmd) => {
+      if (cmd.startsWith('ss -tlnp')) {
+        // 持有者进程信息不可见（无 users:() 列）：解析不出 sshd pid，不得 kill
+        return { stdout: 'LISTEN 0 128 127.0.0.1:47820 0.0.0.0:*\n' };
+      }
+      if (cmd.startsWith('kill ')) {
+        killSeen = true;
+        return { stdout: '' };
+      }
       probeCalls += 1;
       return { stdout: PROBE_STDOUT.zombie };
     });
@@ -158,9 +169,71 @@ describe('attachReverseForward 的占用识别与健康度分流', () => {
     };
     const { options } = makeOptions();
     const handle = await attachReverseForward(transport, makeCredential(47820), options);
-    assert.ok(handle, '僵尸占用应重试而不是降级');
+    assert.ok(handle, '僵死占用应重试而不是降级');
     assert.equal(forwardInCalls, 2);
     assert.equal(probeCalls, 1);
+    assert.equal(killSeen, false, '持有者非 sshd 时不得清理');
+  });
+
+  it('占用 + 僵死 sshd 持有 → 清理后同端口立即重挂成功（不等 keepalive、不退避）', async () => {
+    let forwardInCalls = 0;
+    let killPid = '';
+    const transport = makeTransport(async (cmd) => {
+      if (cmd.startsWith('ss -tlnp')) {
+        return {
+          stdout: 'LISTEN 0 128 127.0.0.1:47820 0.0.0.0:* users:(("sshd",pid=4321,fd=3))\n',
+        };
+      }
+      if (cmd.startsWith('kill ')) {
+        killPid = cmd.slice('kill '.length).trim();
+        return { stdout: '' };
+      }
+      if (cmd.startsWith('ss -tln ')) {
+        // 复核：kill 后端口已释放
+        return { stdout: '' };
+      }
+      return { stdout: PROBE_STDOUT.zombie };
+    });
+    (transport as { forwardIn?: unknown }).forwardIn = async () => {
+      forwardInCalls += 1;
+      if (forwardInCalls === 1) {
+        throw new Error('Unable to bind to 127.0.0.1:47820');
+      }
+      return { remotePort: 47820, close: async () => { /* 替身 */ } };
+    };
+    const { options } = makeOptions();
+    const handle = await attachReverseForward(transport, makeCredential(47820), options);
+    assert.ok(handle, '清理成功后应立即重挂');
+    assert.equal(forwardInCalls, 2);
+    assert.equal(killPid, '4321', '应精确 kill 解析出的 sshd 会话 pid');
+  });
+
+  it('清理后端口仍被监听 → 按未清理处理，退避重试', async () => {
+    let forwardInCalls = 0;
+    const transport = makeTransport(async (cmd) => {
+      if (cmd.startsWith('ss -tlnp')) {
+        return {
+          stdout: 'LISTEN 0 128 127.0.0.1:47820 0.0.0.0:* users:(("sshd",pid=4321,fd=3))\n',
+        };
+      }
+      if (cmd.startsWith('kill ')) return { stdout: '' };
+      if (cmd.startsWith('ss -tln ')) {
+        // 复核：kill 未生效，监听还在
+        return { stdout: 'LISTEN 0 128 127.0.0.1:47820 0.0.0.0:*\n' };
+      }
+      return { stdout: PROBE_STDOUT.zombie };
+    });
+    (transport as { forwardIn?: unknown }).forwardIn = async () => {
+      forwardInCalls += 1;
+      if (forwardInCalls <= 2) {
+        throw new Error('Unable to bind to 127.0.0.1:47820');
+      }
+      return { remotePort: 47820, close: async () => { /* 替身 */ } };
+    };
+    const { options } = makeOptions();
+    const handle = await attachReverseForward(transport, makeCredential(47820), options);
+    assert.ok(handle, '清理失败后应退避重试而不是失败');
+    assert.equal(forwardInCalls, 3);
   });
 
   it('非占用错误维持既有重试语义：第一次失败第二次成功', async () => {
@@ -180,6 +253,35 @@ describe('attachReverseForward 的占用识别与健康度分流', () => {
     assert.ok(handle);
     // 非占用错误不探测健康度（探测只对占用类错误有意义）
     assert.equal(forwardInCalls, 2);
+  });
+});
+
+// ─── parseSshdListenPid ──────────────────────────────────────────────────
+
+describe('parseSshdListenPid', () => {
+  it('sshd 持有 → 解析出 pid', () => {
+    const output = 'LISTEN 0 128 127.0.0.1:48933 0.0.0.0:* users:(("sshd",pid=12345,fd=3))\n';
+    assert.equal(parseSshdListenPid(output, 48933), 12345);
+  });
+
+  it('sshd-session（OpenSSH 9.8+ 拆分子进程）持有 → 同样解析出 pid', () => {
+    const output = 'LISTEN 0 128 127.0.0.1:48933 0.0.0.0:* users:(("sshd-session",pid=99,fd=3))\n';
+    assert.equal(parseSshdListenPid(output, 48933), 99);
+  });
+
+  it('非 sshd 持有 → null（不得清理用户自己的服务）', () => {
+    const output = 'LISTEN 0 128 127.0.0.1:48933 0.0.0.0:* users:(("python3",pid=7,fd=6))\n';
+    assert.equal(parseSshdListenPid(output, 48933), null);
+  });
+
+  it('端口不匹配的行不误读 → null', () => {
+    const output = 'LISTEN 0 128 127.0.0.1:4893 0.0.0.0:* users:(("sshd",pid=1,fd=3))\n';
+    assert.equal(parseSshdListenPid(output, 48933), null);
+  });
+
+  it('无 users 列（非 root 看不见其他用户进程）→ null', () => {
+    const output = 'LISTEN 0 128 127.0.0.1:48933 0.0.0.0:*\n';
+    assert.equal(parseSshdListenPid(output, 48933), null);
   });
 });
 
