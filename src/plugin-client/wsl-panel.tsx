@@ -98,6 +98,9 @@ export function WslSessionPanel(props: WslSessionPanelProps): ReactNode {
       // 会话就绪：一次性日志 + 触发窗口交接
       logger.info('会话就绪，触发窗口交接', { mode: pendingNav.current?.mode, url: ready.url, sessionId: ready.sessionId });
       if (pendingNav.current?.mode === 'window') {
+        // 先收掉同会话的旧窗口：每次重连都是新视图（supervisor 为同会话新建
+        // 视图记录），旧视图的窗口会堆叠成「已死页面」还收不掉
+        closeRemoteWindow(ready.sessionId);
         openRemoteWindow({
           sessionId: ready.sessionId,
           // key 与会话行一致（视图 id）：行按钮开的窗与自动开的窗同 key 幂等，
@@ -210,9 +213,12 @@ export function WslSessionPanel(props: WslSessionPanelProps): ReactNode {
     setLoadError('');
     try {
       await postDisconnect(target, stopRemote);
-      // 断开后收起对应浮层窗口：分屏 webview 的隧道与会话一起没了，
-      // 留着只会白屏或报 401（令牌已失效）。key 就是行里的 viewKey。
-      closeRemoteWindow(target);
+      // 断开后收起该会话的全部浮层窗口：分屏 webview 的隧道与会话一起没了，
+      // 留着只会白屏或报 401（令牌已失效）。行 id 是视图 id（同会话多视图时
+      // 每次重连都会新增视图），只按视图 id 收会漏掉旧视图的窗口——按会话 id
+      // 收干净；会话已不在列表时退回按 target 精确收
+      const row = sessions.find(item => (item.viewId ?? item.sessionId) === target);
+      closeRemoteWindow(row?.sessionId ?? target);
     } catch (error) {
       setLoadError(messageOf(error));
     }
