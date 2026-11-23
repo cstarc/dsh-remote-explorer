@@ -22,6 +22,8 @@ import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-connection';
 import { listHosts, refreshConfig, type JumpEntry } from '../hosts/ssh-config-parser.js';
 import { listWslDistros, refreshWslCache } from '../hosts/wsl-distro-parser.js';
+import { getPreferredLocalPort } from '../session/local-port-store.js';
+import { computeSessionId } from '../util/session-id.js';
 import { fetchDshVersions } from '../provision/dsh-version-fetch.js';
 import { fetchNodeVersions } from '../provision/node-version-fetch.js';
 import { isValidLocalResourceDownloadMode, type LocalResourceDownloadMode } from '../provision/local-download-mode.js';
@@ -121,6 +123,21 @@ function buildRoutes(supervisor: SessionSupervisor): RouteDef[] {
       path: `${ROUTE_PREFIX}/sessions`,
       methods: ['GET'],
       fetch: async () => Response.json({ sessions: supervisor.list().map(toPanelSession) }),
+    },
+    {
+      // 本机端口偏好回填：连接表单选中主机/目录后查询上次记住的端口（只做
+      // 展示——留空连接的语义仍由宿主解析：偏好复用或系统分配；用户填了就
+      // 按显式端口走）。cwd 空串与 /connect 一样按默认目录算会话 id
+      path: `${ROUTE_PREFIX}/local-port`,
+      methods: ['GET'],
+      fetch: async (request) => {
+        const params = new URL(request.url).searchParams;
+        const hostAlias = (params.get('hostAlias') ?? '').trim();
+        const cwd = (params.get('cwd') ?? '').trim();
+        if (hostAlias === '') return Response.json({ port: null });
+        const port = getPreferredLocalPort(computeSessionId(hostAlias, cwd));
+        return Response.json({ port: port ?? null });
+      },
     },
     {
       // dsh 已发布版本列表：面板版本下拉框的数据源（本机直接查 npm registry，

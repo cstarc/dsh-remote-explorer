@@ -93,6 +93,25 @@ export async function fetchSessions(): Promise<PanelSession[]> {
 }
 
 /**
+ * 查询某 (主机, 目录) 上次记住的本机端口（连接表单回填用）。
+ *
+ * 只做展示：不传端口的连接语义由宿主解析（留空 = 复用偏好或自动分配），
+ * 回填值只是把偏好变得可见、可编辑。
+ *
+ * @param hostAlias - 主机别名（表单输入原值，宿主侧 trim）
+ * @param cwd - 远端目录（空串 = 默认目录）
+ * @returns 记住的端口；没有记录时 null
+ */
+export async function fetchPreferredLocalPort(
+  hostAlias: string,
+  cwd: string,
+): Promise<number | null> {
+  const params = new URLSearchParams({ hostAlias, cwd });
+  const result = await request<{ port: number | null }>(`/local-port?${params.toString()}`);
+  return result.port ?? null;
+}
+
+/**
  * 拉单会话详情与增量日志。
  *
  * @param sessionId - 会话 id

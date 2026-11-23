@@ -25,7 +25,7 @@ import type { JumpEntry, SshHostSummary } from '../hosts/ssh-config-parser.js';
 import type { LocalResourceDownloadMode } from '../provision/local-download-mode.js';
 import type { DeploymentMode } from '../provision/intranet-runtime.js';
 import type { RemoteExplorerLocaleKey } from './locales.js';
-import { messageOf, fetchAdvanced, postAdvanced, postConnect, type PanelSession } from './api.js';
+import { messageOf, fetchAdvanced, fetchPreferredLocalPort, postAdvanced, postConnect, type PanelSession } from './api.js';
 import { HostPicker } from './host-picker.js';
 import { VersionPicker } from './version-picker.js';
 import { useDshVersions } from './use-dsh-versions.js';
@@ -98,6 +98,11 @@ export function SshConnectForm(props: SshConnectFormProps): ReactNode {
   const [password, setPassword] = React.useState('');
   const [privateKey, setPrivateKey] = React.useState('');
   const [localPort, setLocalPort] = React.useState('');
+  /**
+   * 「本机端口」是否处于自动回填模式：true = 由偏好回填管理（换主机/目录
+   * 可被覆盖），用户手输后置 false；清空输入恢复自动模式。
+   */
+  const portAutoRef = React.useRef(true);
   const [nodeVersion, setNodeVersion] = React.useState(() => {
     try { return localStorage.getItem(NODE_VERSION_KEY) ?? ''; } catch { return ''; }
   });
@@ -165,6 +170,25 @@ export function SshConnectForm(props: SshConnectFormProps): ReactNode {
       .catch(() => { /* 读取失败沿用默认 auto；不阻断表单填写 */ });
     return () => { cancelled = true; };
   }, []);
+
+  // 本机端口偏好回填：主机/目录变化时查询上次记住的端口，自动填进
+  // 「本机端口」（留空 = 自动）。用户手改过就不覆盖，清空后恢复自动。
+  // 回填只做展示——连接语义不变（留空由宿主按偏好或系统分配解析）。
+  React.useEffect(() => {
+    const hostAlias = host.trim();
+    if (hostAlias === '') return undefined;
+    let cancelled = false;
+    // 防抖：cwd 逐字输入时不必每次请求
+    const timer = setTimeout(() => {
+      void fetchPreferredLocalPort(hostAlias, cwd.trim())
+        .then((port) => {
+          if (cancelled || port === null || !portAutoRef.current) return;
+          setLocalPort(String(port));
+        })
+        .catch(() => { /* 回填失败无影响：留空即自动 */ });
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [host, cwd]);
 
   /**
    * 改选本地资源下载模式：先更新本地态（UI 立即响应），再写回宿主 side
@@ -336,7 +360,11 @@ export function SshConnectForm(props: SshConnectFormProps): ReactNode {
           <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <span style={{ fontSize: 12, opacity: 0.75 }}>{t('localPort')}</span>
             <input value={localPort} inputMode="numeric" style={inputStyle}
-              onChange={event => setLocalPort(event.target.value)} />
+              onChange={(event) => {
+                setLocalPort(event.target.value);
+                // 手动输入后不再被回填覆盖；清空恢复自动模式（下次仍可回填）
+                portAutoRef.current = event.target.value === '';
+              }} />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <span style={{ fontSize: 12, opacity: 0.75 }}>{t('privateKey')}</span>
