@@ -381,6 +381,23 @@ export function renderSessionRow(
                 >
                   {t('openWindow')}
                 </button>
+                {/* 系统浏览器打开：桌面壳的 webview 权限全拒绝（剪贴板/下载等），
+                    壳对主窗口的 window.open(http/https) 一律 shell.openExternal
+                    甩给系统浏览器——复制按钮等能力在真实浏览器里完整可用 */}
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    window.open(session.url ?? '', '_blank');
+                  }}
+                  style={{
+                  background: 'transparent', color: 'inherit', fontSize: 12, fontWeight: 600,
+                  border: '1px solid rgba(127,127,127,0.5)', borderRadius: 6,
+                  padding: '2px 8px', cursor: 'pointer',
+                }}
+                >
+                  {t('openExternal')}
+                </button>
               </>
             )
             : (

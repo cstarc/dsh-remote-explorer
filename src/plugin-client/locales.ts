@@ -20,7 +20,7 @@ export type RemoteExplorerLocaleKey =
   | 'password' | 'passwordWarning'
   | 'connect' | 'connecting' | 'connectCurrent' | 'connectNew'
   | 'enterCurrent' | 'openNew' | 'countdown' | 'cancelCountdown'
-  | 'connectWindow' | 'openWindow'
+  | 'connectWindow' | 'openWindow' | 'openExternal'
   | 'overlayLoading' | 'overlayStopping' | 'overlayStoppingRemote' | 'overlayLeaseFailed' | 'overlayReturnHint'
   | 'overlaySplit' | 'overlayUnsplit' | 'overlaySplitHint'
   | 'overlayRestart' | 'overlayRestarting' | 'overlayRestartFailed' | 'overlayToolbarDragHint'
@@ -95,6 +95,7 @@ export const zh: Record<RemoteExplorerLocaleKey, string> = {
   cancelCountdown: '取消',
   connectWindow: '在新窗口连接',
   openWindow: '新窗口打开',
+  openExternal: '在浏览器打开',
   overlayLoading: '正在打开远程桌面…',
   overlayStopping: '正在断开远程连接…',
   overlayStoppingRemote: '正在停止远端 dsh…',
@@ -235,6 +236,7 @@ export const en: Record<RemoteExplorerLocaleKey, string> = {
   cancelCountdown: 'Cancel',
   connectWindow: 'Connect in new window',
   openWindow: 'Open in new window',
+  openExternal: 'Open in browser',
   overlayLoading: 'Opening remote desktop…',
   overlayStopping: 'Disconnecting remote session…',
   overlayStoppingRemote: 'Stopping remote dsh…',
